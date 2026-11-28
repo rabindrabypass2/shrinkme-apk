@@ -437,27 +437,30 @@ public class MainActivity extends AppCompatActivity {
         "                _emit('MEDIAFIRE', location.href);\n" +
         "                return;\n" +
         "            }\n" +
-        "            var mf = D.querySelector('a[href*=\"mediafire.com\"]');\n" +
-        "            if (mf && mf.href) {\n" +
-        "                unlockedSent = true;\n" +
-        "                if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }\n" +
-        "                _emit('MEDIAFIRE', mf.href);\n" +
-        "                return;\n" +
-        "            }\n" +
         "\n" +
-        "            var selectors = ['a.get-link:not(.disabled)', '.get-link:not(.disabled)', '.skip-ad a', '#btn-main', '#get-link', '.get-link-btn', '#getLink', 'button[id*=\"get-link\"]', 'a[id*=\"get-link\"]'];\n" +
+        "            var selectors = ['a.get-link:not(.disabled)', '.get-link:not(.disabled)', '.skip-ad a', '#btn-main', '#get-link', '.get-link-btn', '#getLink', 'button[id*=\"get-link\"]', 'a[id*=\"get-link\"]', 'a[href*=\"mediafire.com\"]'];\n" +
         "            for (var i = 0; i < selectors.length; i++) {\n" +
         "                var el = D.querySelector(selectors[i]);\n" +
         "                if (el && !el.disabled && !el.classList.contains('disabled') && el.offsetParent !== null) {\n" +
         "                    var txt = (el.textContent || el.innerText || '').trim().toLowerCase();\n" +
-        "                    if (txt.indexOf('get link') !== -1 || txt.indexOf('skip ad') !== -1 || selectors[i].indexOf('get-link') !== -1) {\n" +
+        "                    var hVal = (el.getAttribute('href') || '').trim().toLowerCase();\n" +
+        "                    if (hVal.indexOf('javascript:') === 0) hVal = '';\n" +
+        "                    if (txt.indexOf('get link') !== -1 || txt.indexOf('skip ad') !== -1 || selectors[i].indexOf('get-link') !== -1 || hVal.indexOf('mediafire.com') !== -1) {\n" +
         "                        unlockedSent = true;\n" +
         "                        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }\n" +
-        "                        if (el.href && el.href.toLowerCase().indexOf('mediafire.com') !== -1) {\n" +
-        "                            _emit('MEDIAFIRE', el.href);\n" +
-        "                            return;\n" +
-        "                        }\n" +
-        "                        _emit('UNLOCKED');\n" +
+        "                        _emit('STATUS', 'Get Link Ready! Clicking...');\n" +
+        "                        setTimeout(function() {\n" +
+        "                            try { if (el.removeAttribute) el.removeAttribute('target'); } catch(ex){}\n" +
+        "                            try { el.focus(); } catch(ex){}\n" +
+        "                            try { el.dispatchEvent(new MouseEvent('mouseover', {bubbles: true, cancelable: true, view: W})); } catch(ex){}\n" +
+        "                            try { el.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true, view: W})); } catch(ex){}\n" +
+        "                            try { el.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, cancelable: true, view: W})); } catch(ex){}\n" +
+        "                            try { el.click(); } catch(ex){}\n" +
+        "                            if (el.href && el.href.indexOf('http') === 0) {\n" +
+        "                                setTimeout(function(){ try { W.location.href = el.href; } catch(ex){} }, 600);\n" +
+        "                            }\n" +
+        "                            setTimeout(function() { _emit('UNLOCKED'); }, 3500);\n" +
+        "                        }, 400 + Math.floor(Math.random() * 400));\n" +
         "                        return;\n" +
         "                    }\n" +
         "                }\n" +
@@ -839,13 +842,13 @@ public class MainActivity extends AppCompatActivity {
 
             mainHandler.post(() -> {
                 tvStatus.setTextColor(Color.parseColor("#00E676"));
-                tvStatus.setText("MediaFire Detected! Rotating IP...");
+                tvStatus.setText("Get Link Clicked -> MediaFire! Rotating IP...");
                 Toast.makeText(MainActivity.this, "MediaFire Detected! Rotating IP...", Toast.LENGTH_SHORT).show();
-                if (webView != null) {
-                    webView.stopLoading();
-                    webView.loadUrl("about:blank");
-                }
                 mainHandler.postDelayed(() -> {
+                    if (webView != null) {
+                        webView.stopLoading();
+                        webView.loadUrl("about:blank");
+                    }
                     isMediafireTriggering = false;
                     startAirplaneReset();
                 }, 1200);
