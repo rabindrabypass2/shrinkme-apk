@@ -858,6 +858,8 @@ public class MainActivity extends AppCompatActivity {
             isHostOrSubdomain(host, "ukankingwithea.com") ||
             isHostOrSubdomain(host, "tendercowpony.rest") ||
             isHostOrSubdomain(host, "post-view.com") ||
+            isHostOrSubdomain(host, "llvpn.com") ||
+            isHostOrSubdomain(host, "luugy.com") ||
             isHostOrSubdomain(host, "stake.com") ||
             isHostOrSubdomain(host, "hai8g.com") ||
             isHostOrSubdomain(host, "ey43.com") ||
@@ -916,6 +918,8 @@ public class MainActivity extends AppCompatActivity {
                lower.contains("ukankingwithea") ||
                lower.contains("tendercowpony") ||
                lower.contains("post-view.com") ||
+               lower.contains("llvpn.com") ||
+               lower.contains("luugy.com") ||
                lower.contains("stake.com") ||
                lower.contains("cloudfront.net/?mfjgd");
     }
