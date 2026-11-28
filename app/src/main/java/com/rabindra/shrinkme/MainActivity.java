@@ -7,11 +7,13 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.os.PowerManager;
 import android.view.View;
 import android.webkit.ConsoleMessage;
@@ -22,6 +24,7 @@ import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebStorage;
 import android.webkit.WebView;
@@ -37,12 +40,18 @@ import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.DataOutputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -58,6 +67,10 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String TARGET_URL = "https://shrinkme.click/yjpaSMx";
     private static final Random RANDOM = new Random();
+    private final Set<String> allowedBlogHosts = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    {
+        allowedBlogHosts.add("themepluginblog.com");
+    }
 
     // Paired Per-Cycle Device Profiles (UA + CPU + RAM + GPU + Screen)
     private static class DeviceProfile {
@@ -218,10 +231,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // Embedded ShrinkMe Script (Zero external worker dependency, zero global bridge leak, zero captcha solving):
-    // 1. Pauses quietly on Cloudflare / Turnstile / Captcha pages so challenge runs cleanly without interference
+    // 1. Hides non-captcha ad banners safely; pauses automation quietly on Cloudflare / Turnstile / Captcha pages
     // 2. Blocks popup ad hijacking & strips ad overlays on ShrinkMe and intermediate journey pages
-    // 3. Automates non-captcha #j-journey (/go/arm + /go/beat + #j-next-form) using current cycle's paired device fingerprint
-    // 4. Detects unlocked Get Link button (or MediaFire destination) -> triggers IP + device rotation
+    // 3. Automates non-captcha #j-journey (/go/arm + /go/beat + #j-next-form), handles server-requested Turnstile manually
+    // 4. Detects unlocked Get Link button (including a.get-link) or MediaFire destination -> triggers IP + device rotation
     private static final String SCRIPT_SHRINKME =
         "(function(){\n" +
         "    var _si = Symbol.for('_sm_sc');\n" +
@@ -248,52 +261,53 @@ public class MainActivity extends AppCompatActivity {
         "        return false;\n" +
         "    }\n" +
         "\n" +
-        "    function isAdNetwork(u) {\n" +
+        "    function isAllowedFlowUrl(u) {\n" +
         "        if (!u) return false;\n" +
-        "        var l = (u + '').toLowerCase();\n" +
-        "        return l.indexOf('omg10.com') !== -1 || l.indexOf('popads') !== -1 || l.indexOf('adsterra') !== -1 || " +
-        "l.indexOf('monetag') !== -1 || l.indexOf('propellerads') !== -1 || l.indexOf('hilltopads') !== -1 || " +
-        "l.indexOf('clickadu') !== -1 || l.indexOf('exoclick') !== -1 || l.indexOf('adtrue') !== -1 || " +
-        "l.indexOf('doubleclick') !== -1 || l.indexOf('syndication') !== -1 || l.indexOf('ey43.com') !== -1 || l.indexOf('hai8g.com') !== -1;\n" +
+        "        var l = (u + '').trim().toLowerCase();\n" +
+        "        if (l.indexOf('/') === 0 && l.indexOf('//') !== 0) return true;\n" +
+        "        if (l.indexOf('shrinkme.click') !== -1) return true;\n" +
+        "        if (l.indexOf('shrinkme.io') !== -1 && l.indexOf('/auth') === -1 && l.indexOf('/pages/') === -1 && l.indexOf('/report-abuse') === -1) return true;\n" +
+        "        if (l.indexOf('themepluginblog.com') !== -1 || l.indexOf('mediafire.com') !== -1) return true;\n" +
+        "        if (l.indexOf('challenges.cloudflare.com') !== -1) return true;\n" +
+        "        return false;\n" +
         "    }\n" +
         "\n" +
         "    try {\n" +
         "        var _origReplace = window.location.replace;\n" +
         "        window.location.replace = function(u) {\n" +
-        "            if (isAdNetwork(u)) return;\n" +
+        "            if (!isAllowedFlowUrl(u)) return;\n" +
         "            if (_origReplace) _origReplace.call(window.location, u);\n" +
         "            else window.location.href = u;\n" +
         "        };\n" +
+        "        var _origAssign = window.location.assign;\n" +
+        "        if (_origAssign) {\n" +
+        "            window.location.assign = function(u) {\n" +
+        "                if (!isAllowedFlowUrl(u)) return;\n" +
+        "                _origAssign.call(window.location, u);\n" +
+        "            };\n" +
+        "        }\n" +
         "        window.open = function(u) {\n" +
-        "            if (u && typeof u === 'string' && u.indexOf('http') === 0) {\n" +
-        "                if (u.indexOf('mediafire.com') !== -1) {\n" +
-        "                    _emit('MEDIAFIRE', u);\n" +
-        "                    return { closed: true, location: { href: u } };\n" +
-        "                }\n" +
-        "                if (!isAdNetwork(u)) {\n" +
-        "                    window.location.href = u;\n" +
-        "                }\n" +
+        "            if (u && typeof u === 'string' && u.toLowerCase().indexOf('mediafire.com') !== -1) {\n" +
+        "                _emit('MEDIAFIRE', u);\n" +
+        "                return { closed: true, location: { href: u }, focus: function(){}, blur: function(){}, close: function(){} };\n" +
         "            }\n" +
-        "            return { closed: true, location: { href: 'about:blank' }, close: function(){} };\n" +
+        "            return { closed: true, location: { href: 'about:blank' }, focus: function(){}, blur: function(){}, close: function(){} };\n" +
         "        };\n" +
         "    } catch(e){}\n" +
         "\n" +
         "    var D = document, W = window, H = (location.hostname || '').toLowerCase();\n" +
         "    var $$ = function(s) { return D.querySelectorAll(s); };\n" +
         "    var rm = function(s) { $$(s).forEach(function(e){ try { e.remove(); } catch(ex){} }); };\n" +
-        "    var hid = function(s) { $$(s).forEach(function(e){ try { e.style.display = 'none'; } catch(ex){} }); };\n" +
         "\n" +
         "    function stripAdsAndOverlays() {\n" +
         "        try {\n" +
         "            if (/(^|\\.)shrinkme\\.(click|io)$/.test(H)) {\n" +
-        "                D.cookie = 'ab=1; path=/; max-age=31536000';\n" +
-        "                D.cookie = 'a=1; path=/; max-age=31536000';\n" +
-        "                rm('.smads,.clever-core-ads,#go-popup,ins.adsbygoogle,iframe[src*=\"hai8g\"],script[src*=\"hai8g\"]');\n" +
+        "                rm('.smads,.clever-core-ads,#go-popup,iframe[src*=\"hai8g\"],script[src*=\"hai8g\"],a[href*=\"hai8g.com\"]');\n" +
         "            } else {\n" +
-        "                rm('.smg-adblock,#j-adblock,.smg-sticky,.smg-rail,.j-ad,.clever-core-ads,.smads');\n" +
-        "                hid('.smg-jump,.smg-start,.smg-count,.smg-top-bar');\n" +
+        "                rm('#j-adblock,.smg-sticky,.smg-rail,.j-ad,.clever-core-ads,.smads,.ads-core-ads,a[href*=\"hai8g.com\"],a[href*=\"stake.com\"]');\n" +
         "                $$('div,section,aside').forEach(function(e){\n" +
         "                    try {\n" +
+        "                        if (e.id === 'sm_j_ts_box' || (e.querySelector && e.querySelector('.cf-turnstile, #captchaShortlink'))) return;\n" +
         "                        var s = getComputedStyle(e);\n" +
         "                        if (s.position === 'fixed' && (s.zIndex === 'auto' ? 0 : +s.zIndex) >= 9990 && e.offsetWidth > innerWidth * 0.5 && e.offsetHeight > innerHeight * 0.4) {\n" +
         "                            e.remove();\n" +
@@ -330,13 +344,15 @@ public class MainActivity extends AppCompatActivity {
         "                b = Math.imul(b ^ src.charCodeAt(i2), 2246822519) >>> 0;\n" +
         "            }\n" +
         "            var seen = Date.now();\n" +
-        "            var sg = { m: 380 + Math.floor(Math.random() * 620), tc: 0, sc: 34 + Math.floor(Math.random() * 70), k: Math.floor(Math.random() * 5), t: 60 + Math.floor(Math.random() * 90), cl: [], v: 8000 + Math.floor(Math.random() * 32000), wd: 0, hl: 0, gl: /SwiftShader|llvmpipe|Software/i.test(gl) ? 1 : 0, ow: W.outerWidth || 0, fp: ('00000000' + a.toString(16)).slice(-8) + ('00000000' + b.toString(16)).slice(-8) };\n" +
         "            var rd = function(v) { return Math.round(v * 10) / 10; };\n" +
-        "            for (var k = 0; k < 5; k++) sg.cl.push([rd(Math.random() * 46 - 23), rd(Math.random() * 14 - 7), 1]);\n" +
+        "            var sg = { m: 45 + Math.floor(Math.random() * 140), tc: 2 + Math.floor(Math.random() * 8), sc: 18 + Math.floor(Math.random() * 55), k: 0, t: 12 + Math.floor(Math.random() * 35), cl: [[rd(Math.random() * 20 - 10), rd(Math.random() * 12 - 6), 1]], v: 1400 + Math.floor(Math.random() * 1800), wd: 0, hl: 0, gl: /SwiftShader|llvmpipe|Software/i.test(gl) ? 1 : 0, ow: W.outerWidth || 0, fp: ('00000000' + a.toString(16)).slice(-8) + ('00000000' + b.toString(16)).slice(-8) };\n" +
         "            var now = function() { var o = JSON.parse(JSON.stringify(sg)); o.v += Date.now() - seen; return JSON.stringify(o); };\n" +
         "            var post = function(u, ex) { var bd = new URLSearchParams(ex || {}); bd.append('x', x); bd.append('step', st); return fetch(u, { method: 'POST', body: bd, credentials: 'same-origin', cache: 'no-store' }); };\n" +
         "            var go = function() {\n" +
         "                stripAdsAndOverlays();\n" +
+        "                sg.m += 60 + Math.floor(Math.random() * 180);\n" +
+        "                sg.sc += 30 + Math.floor(Math.random() * 70);\n" +
+        "                sg.cl.push([rd(Math.random() * 24 - 12), rd(Math.random() * 12 - 6), 1]);\n" +
         "                var h2 = nf.querySelector('[data-sig]');\n" +
         "                if (h2) h2.value = now();\n" +
         "                var bt = D.getElementById('j-next');\n" +
@@ -344,23 +360,64 @@ public class MainActivity extends AppCompatActivity {
         "                _emit('STATUS', 'Submitting Step ' + st + '...');\n" +
         "                HTMLFormElement.prototype.submit.call(nf);\n" +
         "            };\n" +
+        "            var armReq = function(tsTok) {\n" +
+        "                post('/go/arm', { sig: now(), ts: tsTok || '' }).then(function(r){ return r.json(); }).then(function(d){\n" +
+        "                    if (d && d.challenge) {\n" +
+        "                        _emit('STATUS', 'Step ' + st + ' Turnstile: complete manually');\n" +
+        "                        var boxWrap = D.getElementById('smg-start') || j.parentNode;\n" +
+        "                        if (boxWrap) {\n" +
+        "                            boxWrap.hidden = false;\n" +
+        "                            var sb = D.getElementById('j-start');\n" +
+        "                            if (sb) sb.hidden = true;\n" +
+        "                            var box = D.createElement('div');\n" +
+        "                            box.id = 'sm_j_ts_box';\n" +
+        "                            box.style.cssText = 'display:flex;justify-content:center;margin:14px auto;position:relative;z-index:99999;';\n" +
+        "                            boxWrap.appendChild(box);\n" +
+        "                            var renderTs = function() {\n" +
+        "                                try {\n" +
+        "                                    W.turnstile.render(box, { sitekey: d.challenge, callback: function(tok) {\n" +
+        "                                        try { box.remove(); } catch(ex){}\n" +
+        "                                        armReq(tok);\n" +
+        "                                    }});\n" +
+        "                                } catch(ex){}\n" +
+        "                            };\n" +
+        "                            if (W.turnstile) renderTs();\n" +
+        "                            else {\n" +
+        "                                var tsS = D.createElement('script');\n" +
+        "                                tsS.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';\n" +
+        "                                tsS.async = true;\n" +
+        "                                tsS.onload = renderTs;\n" +
+        "                                D.head.appendChild(tsS);\n" +
+        "                            }\n" +
+        "                        }\n" +
+        "                        return;\n" +
+        "                    }\n" +
+        "                    if (!(d && typeof d.remaining === 'number')) {\n" +
+        "                        _emit('STATUS', 'Step ' + st + ' session reset...');\n" +
+        "                        setTimeout(function(){ window.location.reload(); }, 1000);\n" +
+        "                        return;\n" +
+        "                    }\n" +
+        "                    var left = d.remaining;\n" +
+        "                    _emit('STATUS', 'Journey Step ' + st + ': wait ' + left + 's...');\n" +
+        "                    if (left <= 0) return go();\n" +
+        "                    if (!d.beat) return setTimeout(go, left * 1000);\n" +
+        "                    var tk2 = setInterval(function(){ post('/go/beat').catch(function(){}); }, 2000);\n" +
+        "                    post('/go/beat').catch(function(){});\n" +
+        "                    setTimeout(function(){\n" +
+        "                        clearInterval(tk2);\n" +
+        "                        post('/go/beat').then(go, go);\n" +
+        "                    }, Math.max(0, left * 1000 - 250));\n" +
+        "                }).catch(function(){ setTimeout(function(){ window.location.reload(); }, 2000); });\n" +
+        "            };\n" +
         "            stripAdsAndOverlays();\n" +
-        "            post('/go/arm', { sig: now(), ts: '' }).then(function(r){ return r.json(); }).then(function(d){\n" +
-        "                var left = (d && typeof d.remaining === 'number') ? d.remaining : 8;\n" +
-        "                if (left <= 0) return go();\n" +
-        "                if (!(d && d.beat)) return setTimeout(go, left * 1000);\n" +
-        "                var tk2 = setInterval(function(){ post('/go/beat').catch(function(){}); }, 2000);\n" +
-        "                post('/go/beat').catch(function(){});\n" +
-        "                setTimeout(function(){\n" +
-        "                    clearInterval(tk2);\n" +
-        "                    post('/go/beat').then(go, go);\n" +
-        "                }, Math.max(0, left * 1000 - 250));\n" +
-        "            }).catch(go);\n" +
+        "            setTimeout(function(){ armReq(''); }, 1100);\n" +
         "        } catch(e) { journeyStarted = false; }\n" +
         "    }\n" +
         "\n" +
         "    function pollState() {\n" +
         "        try {\n" +
+        "            stripAdsAndOverlays();\n" +
+        "            try { if (W.blurred) W.blurred = false; } catch(ex){}\n" +
         "            if (isChallengePage()) {\n" +
         "                if (!window[_si + '_cap']) {\n" +
         "                    window[_si + '_cap'] = 1;\n" +
@@ -368,7 +425,6 @@ public class MainActivity extends AppCompatActivity {
         "                }\n" +
         "                return;\n" +
         "            }\n" +
-        "            stripAdsAndOverlays();\n" +
         "            handleJourneyIfPresent();\n" +
         "\n" +
         "            var hrefL = (location.href || '').toLowerCase();\n" +
@@ -383,12 +439,17 @@ public class MainActivity extends AppCompatActivity {
         "            }\n" +
         "\n" +
         "            if (unlockedSent) return;\n" +
-        "            var selectors = ['#btn-main', '#get-link', '.get-link-btn', '#getLink', 'button[id*=\"get-link\"]', 'a[id*=\"get-link\"]'];\n" +
+        "            var selectors = ['a.get-link:not(.disabled)', '.get-link:not(.disabled)', '.skip-ad a', '#btn-main', '#get-link', '.get-link-btn', '#getLink', 'button[id*=\"get-link\"]', 'a[id*=\"get-link\"]'];\n" +
         "            for (var i = 0; i < selectors.length; i++) {\n" +
         "                var el = D.querySelector(selectors[i]);\n" +
-        "                if (el && !el.disabled && el.offsetParent !== null) {\n" +
+        "                if (el && !el.disabled && !el.classList.contains('disabled') && el.offsetParent !== null) {\n" +
         "                    var txt = (el.textContent || el.innerText || '').trim().toLowerCase();\n" +
-        "                    if (txt.indexOf('get link') !== -1 || txt.indexOf('skip ad') !== -1) {\n" +
+        "                    if (txt.indexOf('get link') !== -1 || txt.indexOf('skip ad') !== -1 || selectors[i].indexOf('get-link') !== -1) {\n" +
+        "                        if (el.href && el.href.toLowerCase().indexOf('mediafire.com') !== -1) {\n" +
+        "                            unlockedSent = true;\n" +
+        "                            _emit('MEDIAFIRE', el.href);\n" +
+        "                            return;\n" +
+        "                        }\n" +
         "                        unlockedSent = true;\n" +
         "                        _emit('UNLOCKED');\n" +
         "                        return;\n" +
@@ -492,8 +553,8 @@ public class MainActivity extends AppCompatActivity {
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setSupportMultipleWindows(false);
-        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
 
         // Suppress X-Requested-With header so HTTP requests match Chrome
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
@@ -512,12 +573,46 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return handleUrl(request.getUrl().toString());
+                boolean isMain = request != null && request.isForMainFrame();
+                boolean isRedir = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request != null && request.isRedirect();
+                String u = request != null && request.getUrl() != null ? request.getUrl().toString() : "";
+                return handleUrl(u, isMain, isRedir);
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return handleUrl(url);
+                return handleUrl(url, true, false);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request == null || request.getUrl() == null) return super.shouldInterceptRequest(view, request);
+                String u = request.getUrl().toString();
+                String lower = u.toLowerCase();
+                String host = request.getUrl().getHost();
+                if (host == null) return super.shouldInterceptRequest(view, request);
+                host = host.toLowerCase();
+                if (host.equals("pagead2.googlesyndication.com") || host.endsWith(".googlesyndication.com")) {
+                    Map<String, String> hdrs = new HashMap<>();
+                    hdrs.put("Access-Control-Allow-Origin", "*");
+                    byte[] js = "(function(){window.adsbygoogle=window.adsbygoogle||[];})();".getBytes(StandardCharsets.UTF_8);
+                    return new WebResourceResponse("application/javascript", "UTF-8", 200, "OK", hdrs, new ByteArrayInputStream(js));
+                }
+                if (isInterceptAdHost(host, lower)) {
+                    Map<String, String> hdrs = new HashMap<>();
+                    hdrs.put("Access-Control-Allow-Origin", "*");
+                    String accept = "";
+                    try {
+                        Map<String, String> rh = request.getRequestHeaders();
+                        if (rh != null && rh.get("Accept") != null) accept = rh.get("Accept").toLowerCase();
+                    } catch (Exception ignored) {}
+                    if (accept.contains("text/html")) {
+                        return new WebResourceResponse("text/html", "UTF-8", 200, "OK", hdrs, new ByteArrayInputStream(new byte[0]));
+                    }
+                    byte[] okJs = "/* ok */".getBytes(StandardCharsets.UTF_8);
+                    return new WebResourceResponse("application/javascript", "UTF-8", 200, "OK", hdrs, new ByteArrayInputStream(okJs));
+                }
+                return super.shouldInterceptRequest(view, request);
             }
 
             @Override
@@ -570,6 +665,17 @@ public class MainActivity extends AppCompatActivity {
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                try {
+                    WebView.HitTestResult hr = view.getHitTestResult();
+                    if (hr != null && hr.getExtra() != null) {
+                        checkAndHandleMediafire(hr.getExtra());
+                    }
+                } catch (Exception ignored) {}
+                return false;
+            }
+
             @Override
             public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
                 if (consoleMessage != null && consoleMessage.message() != null) {
@@ -627,11 +733,53 @@ public class MainActivity extends AppCompatActivity {
         refreshIpAndLoad(true);
     }
 
-    private boolean handleUrl(String url) {
+    private boolean isHostOrSubdomain(String host, String domain) {
+        return host.equals(domain) || host.endsWith("." + domain);
+    }
+
+    private boolean isAllowedFlowHost(String host, String lowerUrl) {
+        if (host.isEmpty()) return false;
+        if (isHostOrSubdomain(host, "shrinkme.click") || isHostOrSubdomain(host, "shrinkme.io")) {
+            return !lowerUrl.contains("shrinkme.io/auth") &&
+                   !lowerUrl.contains("shrinkme.io/pages/") &&
+                   !lowerUrl.contains("shrinkme.io/report-abuse");
+        }
+        for (String bh : allowedBlogHosts) {
+            if (isHostOrSubdomain(host, bh)) return true;
+        }
+        if (isHostOrSubdomain(host, "cloudflare.com") ||
+            isHostOrSubdomain(host, "hcaptcha.com") ||
+            isHostOrSubdomain(host, "recaptcha.net") ||
+            isHostOrSubdomain(host, "gstatic.com")) {
+            return true;
+        }
+        return host.equals("accounts.google.com") ||
+               (isHostOrSubdomain(host, "google.com") && lowerUrl.contains("recaptcha"));
+    }
+
+    private boolean handleUrl(String url, boolean isMainFrame, boolean isRedirect) {
         if (url == null) return false;
-        if (isKnownRogueAdUrl(url)) return true;
+        String lower = url.toLowerCase();
+        if (lower.startsWith("about:") || lower.startsWith("javascript:") || lower.startsWith("data:") || lower.startsWith("blob:")) {
+            return false;
+        }
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return true;
+        }
         if (checkAndHandleMediafire(url)) return true;
-        if (url.startsWith("http://") || url.startsWith("https://")) return false;
+        if (isKnownRogueAdUrl(url)) return true;
+
+        String host = "";
+        try {
+            String h = Uri.parse(url).getHost();
+            if (h != null) host = h.toLowerCase();
+        } catch (Exception ignored) {}
+
+        if (isMainFrame && !host.isEmpty() && (lower.contains("/go/?gw=") || (isRedirect && lower.contains("gw=") && lower.contains("gs=")))) {
+            allowedBlogHosts.add(host);
+            return false;
+        }
+        if (isAllowedFlowHost(host, lower)) return false;
         return true;
     }
 
@@ -695,10 +843,43 @@ public class MainActivity extends AppCompatActivity {
         return false;
     }
 
+    private boolean isInterceptAdHost(String host, String lowerUrl) {
+        if (host == null || host.isEmpty()) return false;
+        if (isHostOrSubdomain(host, "dd133.com") ||
+            isHostOrSubdomain(host, "fedoq.com") ||
+            isHostOrSubdomain(host, "adsboosters.xyz") ||
+            isHostOrSubdomain(host, "diapsidbuchloe.com") ||
+            isHostOrSubdomain(host, "emperydefogs.com") ||
+            isHostOrSubdomain(host, "loadtpastell.org") ||
+            isHostOrSubdomain(host, "dgoldsaidthewal.org") ||
+            isHostOrSubdomain(host, "hoolycomplin.click") ||
+            isHostOrSubdomain(host, "papaiopappose.click") ||
+            isHostOrSubdomain(host, "aichouphaugn.com") ||
+            isHostOrSubdomain(host, "ukankingwithea.com") ||
+            isHostOrSubdomain(host, "tendercowpony.rest") ||
+            isHostOrSubdomain(host, "post-view.com") ||
+            isHostOrSubdomain(host, "stake.com") ||
+            isHostOrSubdomain(host, "hai8g.com") ||
+            isHostOrSubdomain(host, "ey43.com") ||
+            isHostOrSubdomain(host, "omg10.com") ||
+            isHostOrSubdomain(host, "popads.net") ||
+            isHostOrSubdomain(host, "adsterra.com") ||
+            isHostOrSubdomain(host, "monetag.com") ||
+            isHostOrSubdomain(host, "propellerads.com") ||
+            isHostOrSubdomain(host, "hilltopads.net") ||
+            isHostOrSubdomain(host, "clickadu.com") ||
+            isHostOrSubdomain(host, "exoclick.com") ||
+            isHostOrSubdomain(host, "adtrue.com") ||
+            isHostOrSubdomain(host, "doubleclick.net")) {
+            return true;
+        }
+        return host.endsWith("cloudfront.net") && (lowerUrl.contains("mfjgd=") || host.startsWith("d34gjfm75zhp78."));
+    }
+
     private boolean isKnownRogueAdUrl(String url) {
         if (url == null) return false;
         String lower = url.toLowerCase();
-        if (lower.contains("shrinkme.click") || lower.contains("shrinkme.io") && !lower.contains("shrinkme.io/auth") ||
+        if (lower.contains("shrinkme.click") || (lower.contains("shrinkme.io") && !lower.contains("shrinkme.io/auth")) ||
             lower.contains("mediafire.com") || lower.contains("google.") ||
             lower.contains("cloudflare.com") || lower.contains("/cdn-cgi/")) {
             return false;
@@ -723,6 +904,19 @@ public class MainActivity extends AppCompatActivity {
                lower.contains("hai8g.com") ||
                lower.contains("ouo.io") ||
                lower.contains("emperydefogs") ||
+               lower.contains("dd133.com") ||
+               lower.contains("fedoq.com") ||
+               lower.contains("adsboosters.xyz") ||
+               lower.contains("diapsidbuchloe") ||
+               lower.contains("loadtpastell") ||
+               lower.contains("dgoldsaidthewal") ||
+               lower.contains("hoolycomplin") ||
+               lower.contains("papaiopappose") ||
+               lower.contains("aichouphaugn") ||
+               lower.contains("ukankingwithea") ||
+               lower.contains("tendercowpony") ||
+               lower.contains("post-view.com") ||
+               lower.contains("stake.com") ||
                lower.contains("cloudfront.net/?mfjgd");
     }
 
