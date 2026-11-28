@@ -321,7 +321,9 @@ public class MainActivity extends AppCompatActivity {
         "    }\n" +
         "\n" +
         "    var unlockedSent = false;\n" +
+        "    var capSent = false;\n" +
         "    var journeyStarted = false;\n" +
+        "    var pollTimer = null;\n" +
         "\n" +
         "    function handleJourneyIfPresent() {\n" +
         "        if (journeyStarted || isChallengePage()) return;\n" +
@@ -416,11 +418,12 @@ public class MainActivity extends AppCompatActivity {
         "\n" +
         "    function pollState() {\n" +
         "        try {\n" +
+        "            if (unlockedSent) return;\n" +
         "            stripAdsAndOverlays();\n" +
         "            try { if (W.blurred) W.blurred = false; } catch(ex){}\n" +
         "            if (isChallengePage()) {\n" +
-        "                if (!window[_si + '_cap']) {\n" +
-        "                    window[_si + '_cap'] = 1;\n" +
+        "                if (!capSent) {\n" +
+        "                    capSent = true;\n" +
         "                    _emit('STATUS', 'Challenge/Captcha: complete manually');\n" +
         "                }\n" +
         "                return;\n" +
@@ -429,28 +432,31 @@ public class MainActivity extends AppCompatActivity {
         "\n" +
         "            var hrefL = (location.href || '').toLowerCase();\n" +
         "            if (hrefL.indexOf('mediafire.com') !== -1) {\n" +
+        "                unlockedSent = true;\n" +
+        "                if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }\n" +
         "                _emit('MEDIAFIRE', location.href);\n" +
         "                return;\n" +
         "            }\n" +
         "            var mf = D.querySelector('a[href*=\"mediafire.com\"]');\n" +
         "            if (mf && mf.href) {\n" +
+        "                unlockedSent = true;\n" +
+        "                if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }\n" +
         "                _emit('MEDIAFIRE', mf.href);\n" +
         "                return;\n" +
         "            }\n" +
         "\n" +
-        "            if (unlockedSent) return;\n" +
         "            var selectors = ['a.get-link:not(.disabled)', '.get-link:not(.disabled)', '.skip-ad a', '#btn-main', '#get-link', '.get-link-btn', '#getLink', 'button[id*=\"get-link\"]', 'a[id*=\"get-link\"]'];\n" +
         "            for (var i = 0; i < selectors.length; i++) {\n" +
         "                var el = D.querySelector(selectors[i]);\n" +
         "                if (el && !el.disabled && !el.classList.contains('disabled') && el.offsetParent !== null) {\n" +
         "                    var txt = (el.textContent || el.innerText || '').trim().toLowerCase();\n" +
         "                    if (txt.indexOf('get link') !== -1 || txt.indexOf('skip ad') !== -1 || selectors[i].indexOf('get-link') !== -1) {\n" +
+        "                        unlockedSent = true;\n" +
+        "                        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }\n" +
         "                        if (el.href && el.href.toLowerCase().indexOf('mediafire.com') !== -1) {\n" +
-        "                            unlockedSent = true;\n" +
         "                            _emit('MEDIAFIRE', el.href);\n" +
         "                            return;\n" +
         "                        }\n" +
-        "                        unlockedSent = true;\n" +
         "                        _emit('UNLOCKED');\n" +
         "                        return;\n" +
         "                    }\n" +
@@ -460,7 +466,7 @@ public class MainActivity extends AppCompatActivity {
         "    }\n" +
         "\n" +
         "    pollState();\n" +
-        "    setInterval(pollState, 500);\n" +
+        "    pollTimer = setInterval(pollState, 500);\n" +
         "})();\n";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -468,6 +474,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean isMediafireTriggering = false;
     private boolean isResetting = false;
     private boolean isHandlingError = false;
+    private volatile long ignoreMediafireUntilMs = 0L;
     private String currentIp = "...";
     private String previousIp = "";
 
@@ -825,7 +832,8 @@ public class MainActivity extends AppCompatActivity {
     private synchronized boolean checkAndHandleMediafire(String url) {
         if (url == null) return false;
         if (url.toLowerCase().contains("mediafire.com")) {
-            if (isRotating || isMediafireTriggering || isResetting) return true;
+            if (isRotating || isMediafireTriggering || isResetting ||
+                android.os.SystemClock.elapsedRealtime() < ignoreMediafireUntilMs) return true;
             isMediafireTriggering = true;
             disarmWatchdog();
 
@@ -833,10 +841,14 @@ public class MainActivity extends AppCompatActivity {
                 tvStatus.setTextColor(Color.parseColor("#00E676"));
                 tvStatus.setText("MediaFire Detected! Rotating IP...");
                 Toast.makeText(MainActivity.this, "MediaFire Detected! Rotating IP...", Toast.LENGTH_SHORT).show();
+                if (webView != null) {
+                    webView.stopLoading();
+                    webView.loadUrl("about:blank");
+                }
                 mainHandler.postDelayed(() -> {
                     isMediafireTriggering = false;
                     startAirplaneReset();
-                }, 1500);
+                }, 1200);
             });
             return true;
         }
@@ -940,6 +952,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refreshIpAndLoad(boolean reload) {
+        ignoreMediafireUntilMs = android.os.SystemClock.elapsedRealtime() + 3000L;
         wipeSession();
         armWatchdog();
         rotateDeviceProfile();
@@ -1002,6 +1015,10 @@ public class MainActivity extends AppCompatActivity {
 
         mainHandler.post(() -> {
             setButtonsEnabled(false);
+            if (webView != null) {
+                webView.stopLoading();
+                webView.loadUrl("about:blank");
+            }
             progressBar.setVisibility(View.VISIBLE);
             tvStatus.setTextColor(Color.parseColor("#FFA500"));
             tvStatus.setText("Airplane ON...");
