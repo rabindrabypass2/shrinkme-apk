@@ -231,7 +231,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // Embedded ShrinkMe Script (Zero external worker dependency, zero global bridge leak, zero captcha solving):
-    // 1. Hides non-captcha ad banners safely; pauses automation quietly on Cloudflare / Turnstile / Captcha pages
+    // 1. Hides non-captcha ad banners safely; pauses automation on challenge pages and auto-clicks Continue once verified
     // 2. Blocks popup ad hijacking & strips ad overlays on ShrinkMe and intermediate journey pages
     // 3. Automates non-captcha #j-journey (/go/arm + /go/beat + #j-next-form), handles server-requested Turnstile manually
     // 4. Detects unlocked Get Link button (including a.get-link) or MediaFire destination -> triggers IP + device rotation
@@ -322,6 +322,10 @@ public class MainActivity extends AppCompatActivity {
         "\n" +
         "    var unlockedSent = false;\n" +
         "    var capSent = false;\n" +
+        "    var continueClicked = false;\n" +
+        "    var continueClickTs = 0;\n" +
+        "    var continueAttempts = 0;\n" +
+        "    var tokenSolvedTs = 0;\n" +
         "    var journeyStarted = false;\n" +
         "    var pollTimer = null;\n" +
         "\n" +
@@ -416,6 +420,86 @@ public class MainActivity extends AppCompatActivity {
         "        } catch(e) { journeyStarted = false; }\n" +
         "    }\n" +
         "\n" +
+        "    function dispatchRealClick(el) {\n" +
+        "        try { el.focus(); } catch(ex){}\n" +
+        "        try { el.dispatchEvent(new MouseEvent('mouseover', {bubbles: true, cancelable: true, view: W})); } catch(ex){}\n" +
+        "        try { el.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true, view: W})); } catch(ex){}\n" +
+        "        try { el.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, cancelable: true, view: W})); } catch(ex){}\n" +
+        "        try { el.click(); } catch(ex){}\n" +
+        "    }\n" +
+        "\n" +
+        "    function hasSolvedCaptchaToken() {\n" +
+        "        var fields = $$('[name=\"cf-turnstile-response\"], [name=\"g-recaptcha-response\"], [name=\"h-captcha-response\"]');\n" +
+        "        for (var i = 0; i < fields.length; i++) {\n" +
+        "            var v = (fields[i].value || '').trim();\n" +
+        "            if (v.length > 20) return true;\n" +
+        "        }\n" +
+        "        return false;\n" +
+        "    }\n" +
+        "\n" +
+        "    function findContinueButton() {\n" +
+        "        if (D.getElementById('sm_j_ts_box')) return null;\n" +
+        "        var priority = [\n" +
+        "            '#invisibleCaptchaShortlink',\n" +
+        "            '#link-view button[type=\"submit\"]',\n" +
+        "            '#link-view input[type=\"submit\"]',\n" +
+        "            '#link-view .btn-captcha',\n" +
+        "            '#form-continue button[type=\"submit\"]',\n" +
+        "            '#form-continue input[type=\"submit\"]'\n" +
+        "        ];\n" +
+        "        for (var i = 0; i < priority.length; i++) {\n" +
+        "            var el = D.querySelector(priority[i]);\n" +
+        "            if (el && el.offsetParent !== null) return el;\n" +
+        "        }\n" +
+        "        if (!D.getElementById('j-journey') && /(^|\\.)shrinkme\\.(click|io)$/.test(H)) {\n" +
+        "            var allBtns = $$('button, input[type=\"submit\"], a.sm-btn, a.btn');\n" +
+        "            for (var j = 0; j < allBtns.length; j++) {\n" +
+        "                var b = allBtns[j];\n" +
+        "                if (!b || b.offsetParent === null) continue;\n" +
+        "                var lbl = ((b.tagName === 'INPUT' ? b.value : (b.textContent || b.innerText)) || '').trim().toLowerCase();\n" +
+        "                if (lbl === 'continue' || lbl.indexOf('continue') === 0) return b;\n" +
+        "            }\n" +
+        "        }\n" +
+        "        return null;\n" +
+        "    }\n" +
+        "\n" +
+        "    function tryClickContinueOnVerified() {\n" +
+        "        if (continueAttempts >= 3) return;\n" +
+        "        if (!hasSolvedCaptchaToken()) {\n" +
+        "            tokenSolvedTs = 0;\n" +
+        "            return;\n" +
+        "        }\n" +
+        "        var btn = findContinueButton();\n" +
+        "        if (!btn) return;\n" +
+        "        var now = Date.now();\n" +
+        "        if (!tokenSolvedTs) tokenSolvedTs = now;\n" +
+        "        if (continueClicked && (now - continueClickTs < 6000)) return;\n" +
+        "        var isDis = !!(btn.disabled || btn.hasAttribute('disabled') || btn.classList.contains('disabled'));\n" +
+        "        if (isDis && (now - tokenSolvedTs < 1500)) return;\n" +
+        "        if (now - tokenSolvedTs < 350) return;\n" +
+        "        continueClicked = true;\n" +
+        "        continueClickTs = now;\n" +
+        "        continueAttempts++;\n" +
+        "        var attemptNo = continueAttempts;\n" +
+        "        _emit('STATUS', 'Verified! Clicking CONTINUE...');\n" +
+        "        setTimeout(function() {\n" +
+        "            try {\n" +
+        "                var curBtn = findContinueButton() || btn;\n" +
+        "                if (curBtn) {\n" +
+        "                    curBtn.disabled = false;\n" +
+        "                    curBtn.removeAttribute('disabled');\n" +
+        "                    curBtn.classList.remove('disabled');\n" +
+        "                    dispatchRealClick(curBtn);\n" +
+        "                    if (attemptNo >= 2 && curBtn.form) {\n" +
+        "                        setTimeout(function(){\n" +
+        "                            try { HTMLFormElement.prototype.submit.call(curBtn.form); } catch(ex){}\n" +
+        "                        }, 300);\n" +
+        "                    }\n" +
+        "                }\n" +
+        "            } catch(ex){}\n" +
+        "        }, 150);\n" +
+        "    }\n" +
+        "\n" +
         "    function pollState() {\n" +
         "        try {\n" +
         "            if (unlockedSent) return;\n" +
@@ -426,6 +510,7 @@ public class MainActivity extends AppCompatActivity {
         "                    capSent = true;\n" +
         "                    _emit('STATUS', 'Challenge/Captcha: complete manually');\n" +
         "                }\n" +
+        "                tryClickContinueOnVerified();\n" +
         "                return;\n" +
         "            }\n" +
         "            handleJourneyIfPresent();\n" +
@@ -451,11 +536,7 @@ public class MainActivity extends AppCompatActivity {
         "                        _emit('STATUS', 'Get Link Ready! Clicking...');\n" +
         "                        setTimeout(function() {\n" +
         "                            try { if (el.removeAttribute) el.removeAttribute('target'); } catch(ex){}\n" +
-        "                            try { el.focus(); } catch(ex){}\n" +
-        "                            try { el.dispatchEvent(new MouseEvent('mouseover', {bubbles: true, cancelable: true, view: W})); } catch(ex){}\n" +
-        "                            try { el.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true, view: W})); } catch(ex){}\n" +
-        "                            try { el.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, cancelable: true, view: W})); } catch(ex){}\n" +
-        "                            try { el.click(); } catch(ex){}\n" +
+        "                            dispatchRealClick(el);\n" +
         "                            if (el.href && el.href.indexOf('http') === 0) {\n" +
         "                                setTimeout(function(){ try { W.location.href = el.href; } catch(ex){} }, 600);\n" +
         "                            }\n" +
