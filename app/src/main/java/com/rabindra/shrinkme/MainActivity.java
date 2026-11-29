@@ -463,36 +463,72 @@ public class MainActivity extends AppCompatActivity {
         "        return null;\n" +
         "    }\n" +
         "\n" +
+        "    function armLinkViewLock() {\n" +
+        "        var lv = D.getElementById('link-view');\n" +
+        "        if (!lv || lv._smLock) return;\n" +
+        "        if (!lv.querySelector('#captchaShortlink, [name=\"cf-turnstile-response\"], .cf-turnstile, .g-recaptcha, .h-captcha')) return;\n" +
+        "        lv._smLock = 1;\n" +
+        "        lv.addEventListener('submit', function(ev) {\n" +
+        "            var t = Date.now();\n" +
+        "            if (W._smLvSubTs && (t - W._smLvSubTs < 7000)) {\n" +
+        "                ev.preventDefault();\n" +
+        "                ev.stopImmediatePropagation();\n" +
+        "                return false;\n" +
+        "            }\n" +
+        "            if (!hasSolvedCaptchaToken()) {\n" +
+        "                ev.preventDefault();\n" +
+        "                ev.stopImmediatePropagation();\n" +
+        "                return false;\n" +
+        "            }\n" +
+        "            W._smLvSubTs = t;\n" +
+        "            continueClicked = true;\n" +
+        "            continueClickTs = t;\n" +
+        "            _emit('STATUS', 'Submitting verified link...');\n" +
+        "        }, true);\n" +
+        "    }\n" +
+        "\n" +
         "    function tryClickContinueOnVerified() {\n" +
+        "        armLinkViewLock();\n" +
         "        if (continueAttempts >= 3) return;\n" +
+        "        var now = Date.now();\n" +
+        "        if (W._smLvSubTs && (now - W._smLvSubTs < 7000)) return;\n" +
         "        if (!hasSolvedCaptchaToken()) {\n" +
         "            tokenSolvedTs = 0;\n" +
         "            return;\n" +
         "        }\n" +
         "        var btn = findContinueButton();\n" +
         "        if (!btn) return;\n" +
-        "        var now = Date.now();\n" +
         "        if (!tokenSolvedTs) tokenSolvedTs = now;\n" +
-        "        if (continueClicked && (now - continueClickTs < 6000)) return;\n" +
+        "        if (continueClicked && (now - continueClickTs < 7000)) return;\n" +
         "        var isDis = !!(btn.disabled || btn.hasAttribute('disabled') || btn.classList.contains('disabled'));\n" +
-        "        if (isDis && (now - tokenSolvedTs < 1500)) return;\n" +
-        "        if (now - tokenSolvedTs < 350) return;\n" +
+        "        if (isDis && (now - tokenSolvedTs < 2200)) return;\n" +
+        "        if (now - tokenSolvedTs < 950) return;\n" +
         "        continueClicked = true;\n" +
         "        continueClickTs = now;\n" +
         "        continueAttempts++;\n" +
         "        var attemptNo = continueAttempts;\n" +
+        "        var elapsedTok = now - tokenSolvedTs;\n" +
         "        _emit('STATUS', 'Verified! Clicking CONTINUE...');\n" +
         "        setTimeout(function() {\n" +
         "            try {\n" +
+        "                var t2 = Date.now();\n" +
+        "                if (W._smLvSubTs && (t2 - W._smLvSubTs < 7000)) return;\n" +
+        "                if (!hasSolvedCaptchaToken()) return;\n" +
         "                var curBtn = findContinueButton() || btn;\n" +
         "                if (curBtn) {\n" +
-        "                    curBtn.disabled = false;\n" +
-        "                    curBtn.removeAttribute('disabled');\n" +
-        "                    curBtn.classList.remove('disabled');\n" +
+        "                    if (elapsedTok >= 2200) {\n" +
+        "                        curBtn.disabled = false;\n" +
+        "                        curBtn.removeAttribute('disabled');\n" +
+        "                        curBtn.classList.remove('disabled');\n" +
+        "                    }\n" +
         "                    dispatchRealClick(curBtn);\n" +
-        "                    if (attemptNo >= 2 && curBtn.form) {\n" +
+        "                    if (attemptNo >= 2 && curBtn.form && (!W._smLvSubTs || Date.now() - W._smLvSubTs >= 7000)) {\n" +
         "                        setTimeout(function(){\n" +
-        "                            try { HTMLFormElement.prototype.submit.call(curBtn.form); } catch(ex){}\n" +
+        "                            try {\n" +
+        "                                if (W._smLvSubTs && (Date.now() - W._smLvSubTs < 7000)) return;\n" +
+        "                                W._smLvSubTs = Date.now();\n" +
+        "                                HTMLFormElement.prototype.submit.call(curBtn.form);\n" +
+        "                            } catch(ex){}\n" +
         "                        }, 300);\n" +
         "                    }\n" +
         "                }\n" +
